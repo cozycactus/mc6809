@@ -18,6 +18,7 @@
 // Revision 1.0             - Initial Release
 // Revision 1.0s            - Sinchronous version (by Sorgelig)
 // Revision 1.1  06/22/2025 - Fixed a bug in the handling of interrupts just after exit from reset (by RndMnkIII).
+// Revision 1.2  08/11/2026 - Added focused H3000 conformance fixes for SWI3, NMI arming, reset, and AVMA.
 //
 // Additional Comments (Revision 1.1): 
 // I've introduced a fix for the handling of interrupts just after exit from reset
@@ -177,6 +178,7 @@ reg     [7:0]           cc_nxt;
 reg     [15:0]          addr_nxt;
 reg     [15:0]          ea_nxt;
 reg     [15:0]          tmp_nxt;
+reg                     s_write;
 
 reg                     BS_nxt;
 reg                     BA_nxt;
@@ -633,7 +635,13 @@ end
 
 always @(posedge CLK)
 begin
-	if(fallQ_en) begin
+	if (!nRESET) begin
+		NMISample <= 1'b1;
+		IRQSample <= 1'b1;
+		FIRQSample <= 1'b1;
+		HALTSample <= 1'b1;
+		DMABREQSample <= 1'b1;
+	end else if(fallQ_en) begin
 		NMISample <= nNMI;
 		IRQSample <= nIRQ;
 		FIRQSample <= nFIRQ;
@@ -646,8 +654,22 @@ end
 reg rnRESET=0; // The latched version of /RESET, useful 1 clock after it's latched
 always @(posedge CLK)
 begin
-	if(fallE_en) begin
-		rnRESET <= nRESET;
+	if (!nRESET) begin
+		rnRESET <= 1'b0;
+		NMISample2 <= 1'b1;
+		IRQSample2 <= 1'b1;
+		FIRQSample2 <= 1'b1;
+		HALTSample2 <= 1'b1;
+		HALTLatched <= 1'b1;
+		DMABREQSample2 <= 1'b1;
+		DMABREQLatched <= 1'b1;
+		IRQLatched <= 1'b1;
+		FIRQLatched <= 1'b1;
+		CpuState <= CPUSTATE_RESET;
+		NMIMask <= 1'b1;
+		NMIClear <= 1'b0;
+	end else if(fallE_en) begin
+		rnRESET <= 1'b1;
 		
 		NMISample2 <= NMISample;
 		
@@ -701,8 +723,8 @@ begin
 			
 			IntType <= IntType_nxt;
 			
-			// Once S changes at all (default is '0'), release the NMI Mask.
-			if (s != s_nxt) NMIMask <= 1'b0;
+			// NMI is enabled only by an architectural write to S.
+			if (s_write) NMIMask <= 1'b0;
 		end
 		else
 		begin
@@ -1770,6 +1792,7 @@ begin
     pc_nxt     =  pc;
     tmp_nxt    =  tmp;
     ea_nxt     =  ea;
+    s_write    =  1'b0;
     
     ALU_A      =  8'H00;
     ALU_B      =  8'H00;
@@ -1800,7 +1823,9 @@ begin
         b_nxt      =  0;
         x_nxt      =  0;
         y_nxt      =  0;
-        s_nxt      =  16'HFFFD;    // Take care about removing the reset of S.  There's logic depending on the delta between s and s_nxt to clear NMIMask.
+        // The hardware value is unspecified; zero is deterministic FPGA policy.
+        // NMI stays inhibited until an instruction explicitly writes S.
+        s_nxt      =  16'H0000;
         u_nxt      =  0;
         cc_nxt     =  CC_F | CC_I; // reset disables interrupts
         dp_nxt     =  0;
@@ -2144,7 +2169,10 @@ begin
                                 EXGTFR_REG_U:
                                     u_nxt  =  EXGTFRRegA;
                                 EXGTFR_REG_S:
+                                begin
                                     s_nxt  =  EXGTFRRegA;
+                                    s_write = 1'b1;
+                                end
                                 EXGTFR_REG_PC:
                                     pc_nxt =  EXGTFRRegA;
                                 EXGTFR_REG_DP:
@@ -2177,7 +2205,10 @@ begin
                                 EXGTFR_REG_U:
                                     u_nxt  =  EXGTFRRegB;
                                 EXGTFR_REG_S:
+                                begin
                                     s_nxt  =  EXGTFRRegB;
+                                    s_write = 1'b1;
+                                end
                                 EXGTFR_REG_PC:
                                     pc_nxt =  EXGTFRRegB;
                                 EXGTFR_REG_DP:
@@ -2202,7 +2233,10 @@ begin
                                 EXGTFR_REG_U:
                                     u_nxt  =  EXGTFRRegA;
                                 EXGTFR_REG_S:
+                                begin
                                     s_nxt  =  EXGTFRRegA;
+                                    s_write = 1'b1;
+                                end
                                 EXGTFR_REG_PC:
                                     pc_nxt =  EXGTFRRegA;
                                 EXGTFR_REG_DP:
@@ -2549,7 +2583,10 @@ begin
                 ALU16_REG_U:
                     {cc_nxt, u_nxt}        =  ALU16;
                 ALU16_REG_S:
+                begin
                     {cc_nxt, s_nxt}        =  ALU16;
+                    s_write                =  1'b1;
+                end
                 default:
                 begin
                 end
@@ -2809,7 +2846,10 @@ begin
                 ALU16_REG_U:
                     u_nxt = ALU16[15:0];
                 ALU16_REG_S:
+                begin
                     s_nxt = ALU16[15:0];
+                    s_write = 1'b1;
+                end
                 default:
                 begin
                 end
@@ -2866,6 +2906,7 @@ begin
             begin
                 s_nxt[7:0] =  D[7:0];                                
                 ALU16_B[15:8] = s[15:8];                
+                s_write = 1'b1;
             end
             ALU16_REG_U:
             begin
@@ -2952,7 +2993,10 @@ begin
                 ALU16_REG_U:
                     {cc_nxt, u_nxt}        =  ALU16;
                 ALU16_REG_S:
+                begin
                     {cc_nxt, s_nxt}        =  ALU16;
+                    s_write                =  1'b1;
+                end
                 default:
                 begin
                 end
@@ -3693,8 +3737,10 @@ begin
                 rAVMA = 1'b1;
                 rLIC = 1'b1;
             end
-            else
+            else if (RnWOut)
                 rAVMA = 1'b0;
+            else
+                rAVMA = 1'b1;
             CpuState_nxt  = NextState;
         end                                           
     end
@@ -3827,7 +3873,10 @@ begin
             else
                 s_nxt = s_p1;
             if (tmp[14])
+            begin
                 s_nxt[7:0] = D[7:0];
+                s_write = 1'b1;
+            end
             else
                 u_nxt[7:0] = D[7:0];
             tmp_nxt[6] = 1'b0;
@@ -3913,7 +3962,7 @@ begin
         CpuState_nxt = CPUSTATE_IRQ_DONTCARE;
         if (InstPage3)
             IntType_nxt = INTTYPE_SWI3;
-        if (InstPage2)
+        else if (InstPage2)
             IntType_nxt = INTTYPE_SWI2;
         else
             IntType_nxt = INTTYPE_SWI;        
