@@ -22,6 +22,7 @@ module tb_mc6809is_conformance;
     wire AVMA;
     wire BUSY;
     wire LIC;
+    wire DReadIndependent;
     wire [111:0] RegData;
 
     reg [7:0] memory [0:65535];
@@ -43,6 +44,7 @@ module tb_mc6809is_conformance;
         .AVMA(AVMA),
         .BUSY(BUSY),
         .LIC(LIC),
+        .DReadIndependent(DReadIndependent),
         .nHALT(nHALT),
         .nRESET(nRESET),
         .nDMABREQ(nDMABREQ),
@@ -54,24 +56,41 @@ module tb_mc6809is_conformance;
     reg invalid_write_seen = 1'b0;
     reg saw_swi_vector = 1'b0;
     reg saw_swi3_vector = 1'b0;
+    // AVMA is an advance qualifier: at an accepted fall-E it describes the
+    // bus cycle being entered.  Keep the qualifier for the cycle currently
+    // visible on ADDR/RnW separately, seeded valid across reset.
+    reg current_vma = 1'b1;
+    integer rmw_read_phases = 0;
+    integer independent_read_phases = 0;
 
     always @(posedge CLK) begin
+        if (!nRESET)
+            current_vma <= 1'b1;
+        else if (fallE_en)
+            current_vma <= AVMA;
+
         if (fallE_en) begin
             if (!RnW) begin
                 write_phases = write_phases + 1;
-                if (AVMA) begin
+                if (current_vma) begin
                     valid_write_phases = valid_write_phases + 1;
                     memory[ADDR] <= DOut;
                 end else begin
                     invalid_write_seen = 1'b1;
                 end
             end
-            if (AVMA && RnW && ((ADDR == 16'hfffa) ||
-                                (ADDR == 16'hfffb)))
+            if (current_vma && RnW && ((ADDR == 16'hfffa) ||
+                                       (ADDR == 16'hfffb)))
                 saw_swi_vector = 1'b1;
-            if (AVMA && RnW && ((ADDR == 16'hfff2) ||
-                                (ADDR == 16'hfff3)))
+            if (current_vma && RnW && ((ADDR == 16'hfff2) ||
+                                       (ADDR == 16'hfff3)))
                 saw_swi3_vector = 1'b1;
+            if (current_vma && RnW && (ADDR == 16'h2000)) begin
+                rmw_read_phases = rmw_read_phases + 1;
+                if (DReadIndependent)
+                    independent_read_phases =
+                        independent_read_phases + 1;
+            end
         end
     end
 
@@ -86,6 +105,32 @@ module tb_mc6809is_conformance;
             fallQ_en = 1'b0;
             fallE_en = 1'b0;
             @(negedge CLK);
+        end
+    endtask
+
+    task test_read_independent;
+        begin
+            initialize_memory;
+            memory[16'h1000] = 8'h7f; // CLR $2000: D-independent read.
+            memory[16'h1001] = 8'h20;
+            memory[16'h1002] = 8'h00;
+            memory[16'h1003] = 8'h7c; // INC $2000: D required.
+            memory[16'h1004] = 8'h20;
+            memory[16'h1005] = 8'h00;
+            memory[16'h1006] = 8'h7d; // TST $2000: D required.
+            memory[16'h1007] = 8'h20;
+            memory[16'h1008] = 8'h00;
+            rmw_read_phases = 0;
+            independent_read_phases = 0;
+            reset_cpu;
+            repeat (80) bus_cycle;
+            if ((rmw_read_phases != 3) ||
+                (independent_read_phases != 1)) begin
+                $display("FAIL: RMW reads=%0d D-independent=%0d",
+                         rmw_read_phases, independent_read_phases);
+                $fatal(1);
+            end
+            $display("PASS: only CLR marks its RMW read D-independent");
         end
     endtask
 
@@ -261,6 +306,8 @@ module tb_mc6809is_conformance;
             test_reset_latches;
         else if ($test$plusargs("INTERRUPT_AVMA"))
             test_interrupt_avma;
+        else if ($test$plusargs("READ_INDEPENDENT"))
+            test_read_independent;
         else begin
             $display("FAIL: select one conformance test plusarg");
             $fatal(1);

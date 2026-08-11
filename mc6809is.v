@@ -90,6 +90,10 @@ module mc6809is
     output  AVMA,
     output  BUSY,
     output  LIC,
+    // True only when the current read-phase result is architecturally
+    // independent of D.  H3000 uses this to distinguish CLR from other
+    // read/modify/write instructions without guessing from the address.
+    output  DReadIndependent,
     input   nHALT,
     input   nRESET,
     input   nDMABREQ,
@@ -1578,6 +1582,10 @@ endfunction
 
 wire    Is8BitInst     =  ALU8BitOp(Inst1);
 
+assign DReadIndependent = (CpuState == CPUSTATE_ALU_EA) &&
+                          IsALU8Set0(Inst1) &&
+                          (ALU8Op == ALUOP_CLR);
+
 function IsRegA(input   [7:0] instr);
 reg     result;
 reg     [3:0]    hi;
@@ -1739,7 +1747,10 @@ begin
             EXGTFR_REG_S:
                 EXGTFRRegister   =  s;
             EXGTFR_REG_PC:
-                EXGTFRRegister   =  pc_p1; // For both EXG and TFR, this is used on the 2nd byte in the instruction's cycle.  The PC intended to transfer is actually the next byte.
+                // The architectural value is the next byte.  Express it
+                // directly instead of feeding this helper through pc_p1,
+                // which otherwise creates an avoidable combinational loop.
+                EXGTFRRegister   =  pc + 16'h0001;
             EXGTFR_REG_DP:
                 EXGTFRRegister   =  {8'HFF, dp};
             EXGTFR_REG_A:
